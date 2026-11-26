@@ -188,9 +188,17 @@ class HTTP2ServerConnection:
             if name == "HOST":
                 authority = value
                 break
+        # RFC 9113 section 8.3.1: :path is an absolute-path, so an
+        # absolute-form HTTP/1 target (RFC 9112 section 3.2.2) keeps only its
+        # path and query here; its authority is already in :authority
+        # from Host.
+        target = http1_req.uri
+        if "://" in target:
+            target = (http1_req.path or "/") + (
+                "?" + http1_req.query if http1_req.query else "")
         pseudo = [
             (':method', http1_req.method),
-            (':path', http1_req.uri),
+            (':path', target),
             (':scheme', http1_req.scheme),
         ]
         if authority:
