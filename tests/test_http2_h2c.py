@@ -2293,6 +2293,31 @@ class TestUpgradeSynthesis:
             server.close()
             client.close()
 
+    def test_absolute_form_target_becomes_an_absolute_path(self):
+        """RFC 9113 section 8.3.1: :path is an absolute-path, so the scheme
+        and authority of an absolute-form HTTP/1 target are left behind."""
+        import base64
+        conn, server, client = self._connection()
+        try:
+            req = mock.Mock()
+            req.method = "GET"
+            req.uri = "http://example.com/upgraded?x=1"
+            req.path = "/upgraded"
+            req.query = "x=1"
+            req.scheme = "http"
+            req.body = None
+            req.headers = [("HOST", "example.com")]
+            settings = base64.urlsafe_b64encode(
+                b"\x00\x03\x00\x00\x00\x64").rstrip(b"=")
+            h2req = conn.initiate_upgrade(settings, req)
+
+            assert h2req.uri == "/upgraded?x=1"
+            assert h2req.path == "/upgraded"
+            assert h2req.query == "x=1"
+        finally:
+            server.close()
+            client.close()
+
     def test_body_is_read_off_the_request_when_not_passed(self):
         import base64
         from io import BytesIO

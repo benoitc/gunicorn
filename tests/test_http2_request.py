@@ -9,7 +9,7 @@ import pytest
 from unittest import mock
 
 from gunicorn.config import Config
-from gunicorn.http.errors import InvalidHeader
+from gunicorn.http.errors import InvalidHeader, InvalidRequestLine
 from gunicorn.http2.request import HTTP2Request, HTTP2Body
 from gunicorn.http2.stream import HTTP2Stream, StreamState
 
@@ -237,6 +237,81 @@ class TestHTTP2Request:
 
         assert req.path == '/page'
         assert req.fragment == 'section'
+
+    @pytest.mark.parametrize("path", [
+        "/ad\tmin",
+        "/a b",
+        "/a\x7fb",
+        "/a\x1fb",
+        "/caf\u00e9",
+    ])
+    def test_target_outside_the_uri_grammar_is_refused(self, path):
+        """RFC 9113 section 8.3.1: :path uses the URI grammar, which is
+        printable ASCII (RFC 3986 section 2). h2 only rejects NUL, CR and
+        LF, and the HTTP/1 parser answers 400 to all of these. The tab is
+        the one that matters most: urlsplit drops it, so "/ad<TAB>min" used
+        to be served as "/admin"."""
+        stream = self._make_stream([
+            (':method', 'GET'),
+            (':path', path),
+            (':scheme', 'https'),
+            (':authority', 'example.com'),
+        ])
+        with pytest.raises(InvalidRequestLine):
+            HTTP2Request(stream, MockConfig(), ('127.0.0.1', 12345))
+
+    @pytest.mark.parametrize("path", [
+        "example.com:443",
+        "http://other.example/admin",
+    ])
+    def test_target_that_is_not_an_absolute_path_is_refused(self, path):
+        """RFC 9113 section 8.3.1: :path is an absolute-path.
+        "example.com:443" used to leave PATH_INFO as "443", with no
+        leading slash."""
+        stream = self._make_stream([
+            (':method', 'GET'),
+            (':path', path),
+            (':scheme', 'https'),
+            (':authority', 'example.com'),
+        ])
+        with pytest.raises(InvalidRequestLine):
+            HTTP2Request(stream, MockConfig(), ('127.0.0.1', 12345))
+
+    def test_asterisk_target_is_refused_except_for_options(self):
+        """RFC 9113 section 8.3.1, as RFC 9112 section 3.2.4 on HTTP/1."""
+        stream = self._make_stream([
+            (':method', 'GET'),
+            (':path', '*'),
+            (':scheme', 'https'),
+            (':authority', 'example.com'),
+        ])
+        with pytest.raises(InvalidRequestLine):
+            HTTP2Request(stream, MockConfig(), ('127.0.0.1', 12345))
+
+        stream = self._make_stream([
+            (':method', 'OPTIONS'),
+            (':path', '*'),
+            (':scheme', 'https'),
+            (':authority', 'example.com'),
+        ])
+        req = HTTP2Request(stream, MockConfig(), ('127.0.0.1', 12345))
+        assert req.uri == '*'
+
+    @pytest.mark.parametrize("path", [
+        "/",
+        "/admin?q=1&r=2",
+        "/a%09b",
+        "/~a.b-c_d!$&'()*+,;=:@/x",
+    ])
+    def test_valid_targets_are_still_accepted(self, path):
+        stream = self._make_stream([
+            (':method', 'GET'),
+            (':path', path),
+            (':scheme', 'https'),
+            (':authority', 'example.com'),
+        ])
+        req = HTTP2Request(stream, MockConfig(), ('127.0.0.1', 12345))
+        assert req.uri == path
 
     def test_headers_uppercase_conversion(self):
         """HTTP/2 headers are lowercase, should be converted to uppercase."""

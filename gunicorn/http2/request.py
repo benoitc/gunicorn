@@ -13,9 +13,11 @@ from gunicorn.http.message import (
     RFC9110_6_5_1_FORBIDDEN_TRAILER, TOKEN_RE,
     HeaderPolicy,
     RFC9110_5_5_INVALID_AND_DANGEROUS,
+    RFC9112_TARGET_INVALID,
 )
 from gunicorn.http.errors import (
-    InvalidHeader, InvalidRequestMethod, LimitRequestHeaders, LimitRequestLine,
+    InvalidHeader, InvalidRequestLine, InvalidRequestMethod,
+    LimitRequestHeaders, LimitRequestLine,
 )
 from gunicorn.http2.errors import HTTP2StreamError
 from gunicorn.http2.stream import StreamState
@@ -223,6 +225,19 @@ class HTTP2Request(HeaderPolicy):
         # The same limits HTTP/1 applies to the request line and fields.
         if cfg.limit_request_line and len(path) > cfg.limit_request_line:
             raise LimitRequestLine(len(path), cfg.limit_request_line)
+        # RFC 9113 section 8.3.1: :path carries the absolute-path production
+        # (RFC 9110 section 4.1), optionally followed by "?" and a query, and
+        # is "*" only for OPTIONS; section 8.1.1 makes another value
+        # malformed. h2 rejects only NUL, CR, LF and surrounding whitespace in
+        # a field value, so without these checks a target the HTTP/1 parser
+        # answers 400 to (RFC 9112 section 3.2) is served here.
+        if RFC9112_TARGET_INVALID.search(path):
+            raise InvalidRequestLine(path)
+        if path == '*':
+            if self.method != 'OPTIONS':
+                raise InvalidRequestLine(path)
+        elif not path.startswith('/'):
+            raise InvalidRequestLine(path)
         regular = stream.get_regular_headers()
         if cfg.limit_request_fields and len(regular) > cfg.limit_request_fields:
             raise LimitRequestHeaders("limit request headers fields")
