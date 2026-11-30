@@ -17,6 +17,7 @@ import queue
 import selectors
 import ssl
 import sys
+import threading
 import time
 from collections import deque
 from datetime import datetime
@@ -181,6 +182,7 @@ class PollableMethodQueue:
         self._read_fd = None
         self._write_fd = None
         self._queue = None
+        self._lock = threading.Lock()
 
     def init(self):
         """Initialize the pipe and queue."""
@@ -194,16 +196,19 @@ class PollableMethodQueue:
 
     def close(self):
         """Close the pipe file descriptors."""
-        if self._read_fd is not None:
-            try:
-                os.close(self._read_fd)
-            except OSError:
-                pass
-        if self._write_fd is not None:
-            try:
-                os.close(self._write_fd)
-            except OSError:
-                pass
+        with self._lock:
+            if self._read_fd is not None:
+                try:
+                    os.close(self._read_fd)
+                except OSError:
+                    pass
+                self._read_fd = None
+            if self._write_fd is not None:
+                try:
+                    os.close(self._write_fd)
+                except OSError:
+                    pass
+                self._write_fd = None
 
     def fileno(self):
         """Return the readable file descriptor for selector registration."""
@@ -218,12 +223,15 @@ class PollableMethodQueue:
         drain the queue when it reads other wake-up bytes.
         """
         self._queue.put(partial(callback, *args))
-        try:
-            os.write(self._write_fd, b'\x00')
-        except OSError:
-            # Pipe buffer full (EAGAIN/EWOULDBLOCK) - safe to ignore
-            # The main thread will still process the queue
-            pass
+        with self._lock:
+            if self._write_fd is None:
+                return
+            try:
+                os.write(self._write_fd, b'\x00')
+            except OSError:
+                # Pipe buffer full (EAGAIN/EWOULDBLOCK) - safe to ignore
+                # The main thread will still process the queue
+                pass
 
     def run_callbacks(self, _fileobj, max_callbacks=50):
         """Run queued callbacks. Called when the pipe is readable.
@@ -231,6 +239,8 @@ class PollableMethodQueue:
         Drains all available wake-up bytes and runs corresponding callbacks.
         The max_callbacks limit prevents starvation of other event sources.
         """
+        if self._read_fd is None:
+            return
         # Read all available wake-up bytes (up to limit)
         try:
             data = os.read(self._read_fd, max_callbacks)
