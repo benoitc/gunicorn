@@ -38,6 +38,23 @@ class TestWebSocketMessageSizeLimits:
 
         assert len(payload) == 125
 
+    @pytest.mark.asyncio
+    async def test_close_reason_truncation_keeps_valid_utf8(self):
+        """A truncated close reason remains valid UTF-8 (RFC 6455 §5.5.1)."""
+        from gunicorn.asgi.websocket import WebSocketProtocol
+
+        transport = mock.Mock()
+        protocol = WebSocketProtocol(transport, {}, mock.Mock(), mock.Mock())
+        # 122 ASCII bytes followed by a two-byte character does not fit in
+        # 123 bytes. The character must be dropped whole, not cut in half.
+        await protocol._send_close(1000, "x" * 122 + "é")
+
+        frame = transport.write.call_args.args[0]
+        payload_len = frame[1] & 0x7f
+        payload = frame[2:2 + payload_len]
+        assert len(payload) <= 125
+        assert payload[2:].decode("utf-8") == "x" * 122
+
     def test_text_message_encoding(self):
         """Text messages should be UTF-8."""
         # Large valid UTF-8 message
