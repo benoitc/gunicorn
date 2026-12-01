@@ -229,6 +229,28 @@ class TestPollableMethodQueue:
 
         q.close()
 
+    def test_defer_after_close_stale_fd(self):
+        """Test that calling defer after close doesn't write to a closed FD"""
+        q = gthread.PollableMethodQueue()
+        q.init()
+
+        old_fd = q._write_fd
+        q.close()
+
+        # simulate something else getting the old FD
+        read_fd, write_fd = os.pipe()
+        os.dup2(write_fd, old_fd)
+
+        marker = b"\xFF"
+        try:
+            q.defer(lambda: None)
+            os.write(write_fd, marker)
+            actual = os.read(read_fd, 1)
+            assert actual == marker, "Expected marker, got other data"
+        finally:
+            for fd in (read_fd, old_fd):
+                os.close(fd)
+
 
 class TestThreadWorker:
     """Tests for ThreadWorker."""
