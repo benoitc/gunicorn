@@ -1,6 +1,13 @@
 <span id="news"></span>
 # Changelog
 
+## Unreleased
+
+### Bug Fixes
+
+- ASGI: keep a truncated WebSocket close reason valid UTF-8 instead of cutting
+  a multi-byte character in half (RFC 6455 §5.5.1).
+
 ## 27.0.1 - 2026-11-12
 
 ### Bug Fixes

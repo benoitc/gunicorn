@@ -68,6 +68,21 @@ def _valid_close_code(code):
     return 3000 <= code <= 4999
 
 
+def _utf8_prefix(data, limit):
+    """Longest prefix of valid UTF-8 data that is at most limit bytes."""
+    if len(data) <= limit:
+        return data
+    end = limit
+    while end:
+        try:
+            data[:end].decode("utf-8")
+        except UnicodeDecodeError:
+            end -= 1
+        else:
+            return data[:end]
+    return b""
+
+
 class WebSocketProtocol:
     """WebSocket connection handler for ASGI applications.
 
@@ -617,7 +632,8 @@ class WebSocketProtocol:
 
         payload = struct.pack("!H", code)
         if reason:
-            payload += reason.encode("utf-8")[:123]  # Max 125 bytes total
+            # Max 125 bytes total, without cutting a UTF-8 sequence in half.
+            payload += _utf8_prefix(reason.encode("utf-8"), 123)
         await self._send_frame(OPCODE_CLOSE, payload)
         self._close_sent = True
         self._queue_space.set()
