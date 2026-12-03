@@ -11,6 +11,7 @@ Implements RFC 6455 WebSocket protocol for ASGI applications.
 import asyncio
 import base64
 import hashlib
+from http import HTTPStatus
 import struct
 
 from gunicorn.asgi.protocol import ClientDisconnected, _validate_response_headers
@@ -97,6 +98,12 @@ class WebSocketProtocol:
         self.closed = False
         # Set once an HTTP response refused the handshake.
         self._denied = False
+        self._denial_started = False
+        self._denial_length = None
+        self._denial_sent = 0
+        self._denial_chunked = False
+        self._denial_no_body = False
+        self._handshake_event = asyncio.Event()
         self.close_code = None
         self.close_reason = ""
 
@@ -159,6 +166,7 @@ class WebSocketProtocol:
         """Signal that the connection has been closed."""
         self._eof = True
         self._data_event.set()
+        self._handshake_event.set()
 
     async def run(self):
         """Run the WebSocket ASGI application."""
@@ -166,7 +174,7 @@ class WebSocketProtocol:
         await self._receive_queue.put({"type": "websocket.connect"})
 
         # Start frame reading task
-        read_task = asyncio.create_task(self._read_frames())
+        read_task = asyncio.create_task(self._read_after_handshake())
 
         failed = False
         try:
@@ -180,7 +188,11 @@ class WebSocketProtocol:
         finally:
             # The app ended without accepting: the handshake is refused with
             # an HTTP response (403, or 500 when the app raised).
-            if not self.accepted and not self._denied:
+            if self._denial_started and not self._denied:
+                # Headers may already be on the wire. An unfinished response
+                # must end by closing, not by sending another status line.
+                self._finish_denial()
+            elif not self.accepted and not self._denied:
                 if failed:
                     self._deny(500, "Internal Server Error")
                 else:
@@ -205,19 +217,41 @@ class WebSocketProtocol:
         """Refuse the handshake with an HTTP response and close."""
         if self._denied:
             return
-        self._denied = True
-        self.closed = True
-        self._close_event.set()
         try:
             self.transport.write(
                 b"HTTP/1.1 %d %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 % (status, reason.encode("latin-1")))
+        except (OSError, RuntimeError):
+            pass
+        self._finish_denial()
+
+    def _finish_denial(self):
+        if self._denied:
+            return
+        self._denied = True
+        self.closed = True
+        self._close_event.set()
+        self._handshake_event.set()
+        self._receive_queue.put_nowait({"type": "websocket.disconnect", "code": CLOSE_ABNORMAL})
+        try:
             self.transport.close()
         except (OSError, RuntimeError):
             pass
 
+    async def _read_after_handshake(self):
+        # A denied upgrade is still HTTP: never parse or answer WebSocket
+        # frames until the application has accepted the handshake.
+        await self._handshake_event.wait()
+        if self.accepted:
+            await self._read_frames()
+        elif self._eof and not self._denied:
+            self.closed = True
+            await self._receive_queue.put({"type": "websocket.disconnect", "code": CLOSE_ABNORMAL})
+
     async def _receive(self):
         """ASGI receive callable."""
+        if self._denied:
+            return {"type": "websocket.disconnect", "code": CLOSE_ABNORMAL}
         message = await self._receive_queue.get()
         if self._receive_queue.qsize() < RECEIVE_QUEUE_HIGH_WATER:
             self._queue_space.set()
@@ -240,11 +274,24 @@ class WebSocketProtocol:
         """ASGI send callable."""
         msg_type = message["type"]
 
+        if self._denied:
+            raise WebSocketDisconnected("WebSocket closed")
+        if self._denial_started and msg_type != "websocket.http.response.body":
+            raise RuntimeError("HTTP denial response already started")
+
+        if msg_type == "websocket.http.response.start":
+            self._send_denial_start(message)
+            return
+        if msg_type == "websocket.http.response.body":
+            await self._send_denial_body(message)
+            return
+
         if msg_type == "websocket.accept":
             if self.accepted:
                 raise RuntimeError("WebSocket already accepted")
             await self._send_accept(message)
             self.accepted = True
+            self._handshake_event.set()
 
         elif msg_type == "websocket.send":
             if not self.accepted:
@@ -286,6 +333,97 @@ class WebSocketProtocol:
 
             # Close the transport after close handshake
             self.transport.close()
+
+    def _send_denial_start(self, message):
+        """ASGI WebSocket Denial Response extension: start an HTTP response."""
+        if self.accepted or self.closed:
+            raise RuntimeError("WebSocket handshake already completed")
+        status = message["status"]
+        if not isinstance(status, int) or not 200 <= status <= 599:
+            raise ValueError("Invalid HTTP denial response status")
+        headers = list(message.get("headers", []))
+        _validate_response_headers(headers)
+        no_body = status in (204, 205, 304)
+        length = None
+        response_headers = []
+        for name, value in headers:
+            name = name.encode("latin-1") if isinstance(name, str) else name
+            value = value.encode("latin-1") if isinstance(value, str) else value
+            lowered = name.lower()
+            # ASGI gives the server control of Transfer-Encoding; the denial
+            # extension requires closing the connection after the response.
+            if lowered in (b"transfer-encoding", b"connection"):
+                continue
+            if lowered == b"content-length":
+                if length is not None or not value.strip(b" \t").isdigit():
+                    raise ValueError("Invalid denial response Content-Length")
+                length = int(value)
+                if status in (204, 205):
+                    continue
+            response_headers.append(name + b": " + value + b"\r\n")
+        if status == 205:
+            response_headers.append(b"Content-Length: 0\r\n")
+        chunked = length is None and not no_body
+        if chunked:
+            response_headers.append(b"Transfer-Encoding: chunked\r\n")
+        response_headers.append(b"Connection: close\r\n\r\n")
+        try:
+            reason = HTTPStatus(status).phrase
+        except ValueError:
+            reason = ""
+        response_headers.insert(0, b"HTTP/1.1 %d %s\r\n" % (status, reason.encode("ascii")))
+        self._denial_started = True
+        self._denial_length = length
+        self._denial_chunked = chunked
+        self._denial_no_body = no_body
+        self._handshake_event.set()
+        self._write_denial(b"".join(response_headers))
+
+    def _write_denial(self, data):
+        if self._eof:
+            self._finish_denial()
+            raise WebSocketDisconnected("WebSocket closed")
+        try:
+            self.transport.write(data)
+        except (OSError, RuntimeError) as exc:
+            self._finish_denial()
+            raise WebSocketDisconnected("WebSocket closed") from exc
+
+    async def _send_denial_body(self, message):
+        if not self._denial_started:
+            raise RuntimeError("HTTP denial response not started")
+        body = message.get("body", b"")
+        if not isinstance(body, bytes):
+            raise TypeError("HTTP denial response body must be bytes")
+        if self._denial_no_body:
+            body = b""
+        length = self._denial_length
+        if not self._denial_no_body and length is not None and self._denial_sent + len(body) > length:
+            self._finish_denial()
+            raise RuntimeError("HTTP denial response exceeds Content-Length")
+        if self._drain is not None:
+            try:
+                await self._drain()
+            except (OSError, RuntimeError) as exc:
+                self._finish_denial()
+                raise WebSocketDisconnected("WebSocket closed") from exc
+        if self._eof:
+            self._finish_denial()
+            raise WebSocketDisconnected("WebSocket closed")
+        if body:
+            if self._denial_chunked:
+                self._write_denial(b"%x\r\n" % len(body))
+            self._write_denial(body)
+            if self._denial_chunked:
+                self._write_denial(b"\r\n")
+        self._denial_sent += len(body)
+        if not message.get("more_body", False):
+            if not self._denial_no_body and length is not None and self._denial_sent != length:
+                self._finish_denial()
+                raise RuntimeError("HTTP denial response shorter than Content-Length")
+            if self._denial_chunked:
+                self._write_denial(b"0\r\n\r\n")
+            self._finish_denial()
 
     async def _send_accept(self, message):
         """Send WebSocket handshake accept response."""

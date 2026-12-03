@@ -159,6 +159,28 @@ While the application does not call `receive()`, gunicorn stops reading from
 the socket once a few messages are waiting, so a fast client cannot grow the
 worker's memory.
 
+### Rejecting a WebSocket handshake
+
+The worker supports the ASGI [WebSocket Denial Response extension](https://asgi.readthedocs.io/en/latest/extensions.html#websocket-denial-response).
+Before accepting a WebSocket, an application can return an HTTP status, headers,
+and body with `websocket.http.response.start` and `websocket.http.response.body`.
+The body can be streamed with `more_body`. Gunicorn closes the connection when
+the response is complete.
+
+For example, a Starlette endpoint can distinguish an expired token from a
+forbidden connection:
+
+```python
+from starlette.responses import PlainTextResponse
+
+async def websocket_endpoint(websocket):
+    await websocket.send_denial_response(
+        PlainTextResponse("Token expired", status_code=401)
+    )
+```
+
+Calling `websocket.close()` before accepting still returns HTTP 403.
+
 ## Production Deployment
 
 ### With Nginx (HTTP Proxy)
