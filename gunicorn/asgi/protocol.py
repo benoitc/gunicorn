@@ -2084,6 +2084,7 @@ class ASGIProtocol(asyncio.Protocol):
             "server": server,
             "client": client,
             "subprotocols": subprotocols,
+            "extensions": {"websocket.http.response": {}},
         }
 
         # Each request gets a shallow copy of the lifespan state (ASGI lifespan
