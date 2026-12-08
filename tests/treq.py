@@ -228,7 +228,7 @@ class request:
 
     def match_iter(self, req, body, sizes):
         """\
-        This skips sizes because there's its not part of the iter api.
+        This skips sizes because it's not part of the iter API.
         """
         for line in req.body:
             if b'\n' in line[:-1]:
