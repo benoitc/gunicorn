@@ -91,7 +91,7 @@ class TornadoWorker(Worker):
         for callback in self.callbacks:
             callback.start()
 
-        # Assume the app is a WSGI callable if its not an
+        # Assume the app is a WSGI callable if it's not an
         # instance of tornado.web.Application or WSGIContainer
         app = self.wsgi
         if not isinstance(app, WSGIContainer) and \
