@@ -166,6 +166,8 @@ def set_owner_process(uid, gid, initgroups=False):
                 username = get_username(uid)
             except KeyError:
                 initgroups = False
+        else:
+            initgroups = False
 
         if initgroups:
             os.initgroups(username, gid)
