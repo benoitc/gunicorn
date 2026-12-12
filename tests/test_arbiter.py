@@ -5,6 +5,7 @@
 import os
 import signal
 import logging
+import time
 from unittest import mock
 
 import pytest
@@ -13,6 +14,7 @@ import gunicorn.app.base
 import gunicorn.arbiter
 import gunicorn.errors
 from gunicorn.config import ReusePort
+from gunicorn.workers.workertmp import WorkerTmp
 
 
 class DummyApplication(gunicorn.app.base.BaseApplication):
@@ -829,6 +831,31 @@ class TestWorkerLifecycle:
             arbiter.murder_workers()
 
         mock_kill.assert_called_once_with(42, signal.SIGKILL)
+
+    @pytest.mark.parametrize("silent_for, killed", [(29, False), (31, True)])
+    def test_murder_workers_times_a_worker_before_its_first_notify(self, silent_for, killed):
+        """A worker that has not called notify() yet, such as one stuck
+        loading the app, is timed from when its heartbeat file was made."""
+        arbiter = gunicorn.arbiter.Arbiter(DummyApplication())
+        arbiter.timeout = 30
+
+        worker = mock.Mock()
+        worker.aborted = False
+        worker.tmp = WorkerTmp(arbiter.cfg)
+        arbiter.WORKERS = {42: worker}
+        later = time.monotonic() + silent_for
+
+        try:
+            with mock.patch('time.monotonic', return_value=later), \
+                 mock.patch.object(arbiter, 'kill_worker') as mock_kill:
+                arbiter.murder_workers()
+        finally:
+            worker.tmp.close()
+
+        if killed:
+            mock_kill.assert_called_once_with(42, signal.SIGABRT)
+        else:
+            mock_kill.assert_not_called()
 
 
 # ============================================================================

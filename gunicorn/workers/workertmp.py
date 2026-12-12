@@ -39,6 +39,12 @@ class WorkerTmp:
             os.close(fd)
             raise
 
+        # The master compares last_update() with time.monotonic(). A new
+        # file's time is the wall clock, far ahead of it, so start the file
+        # on the monotonic clock too: a worker that never calls notify(),
+        # such as one stuck loading the app, is then timed out.
+        self.notify()
+
     def notify(self):
         new_time = time.monotonic()
         os.utime(self._tmp.fileno(), (new_time, new_time))
