@@ -1693,7 +1693,7 @@ class ASGIProtocol(asyncio.Protocol):
         # Use body receiver created in _on_headers_complete (receives data via callbacks)
         body_receiver = self._body_receiver
 
-        async def send(message):
+        async def send(message):  # pylint: disable=too-many-return-statements
             nonlocal response_started, response_complete, exc_to_raise
             nonlocal response_status, response_headers, response_sent, use_chunked, omits_body
             nonlocal omits_body_warned, response_requires_close, response_length
@@ -1716,6 +1716,17 @@ class ASGIProtocol(asyncio.Protocol):
                     return
                 # Handle informational responses (1xx) like 103 Early Hints
                 info_status = message.get("status")
+                if not isinstance(info_status, int) or not 100 <= info_status <= 199:
+                    # RFC 9110 section 15.2: only a 1xx is interim and
+                    # followed by a final response.  Any other status written
+                    # here is a complete response head of its own, so the
+                    # client answers this request with it and reads the real
+                    # response as the answer to the next one on the
+                    # connection.  HTTP/2 already refuses this status.
+                    exc_to_raise = RuntimeError(
+                        "Informational response status must be 1xx, got %r"
+                        % (info_status,))
+                    return
                 info_headers = message.get("headers", [])
                 _validate_response_headers(info_headers)
                 self._send_informational(info_status, info_headers, request)

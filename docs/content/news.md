@@ -12,6 +12,10 @@
   ([#3819](https://github.com/benoitc/gunicorn/issues/3819)).
 - ASGI: refuse an informational (1xx) response sent after the final response
   has started, instead of writing it out of order (RFC 9110 §15.2).
+- ASGI: refuse an `http.response.informational` whose status is not 1xx. It
+  was written as sent, putting a second complete response head on the
+  connection: the client answered this request with it and read the real
+  response as the answer to the next one (RFC 9110 §15.2).
 - gthread: when a worker stops (`max_requests`, reload, SIGTERM), keep its
   kept-alive connections open for up to 2 seconds and answer a request that
   arrives on one with `Connection: close`, instead of closing them right away.
