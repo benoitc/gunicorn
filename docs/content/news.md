@@ -1,6 +1,15 @@
 <span id="news"></span>
 # Changelog
 
+## Unreleased
+
+### Bug Fixes
+
+- ASGI: listen with the configured `backlog`. The worker listened again on the
+  arbiter's socket with the event loop's default of 100, so past 100
+  connections opened at once the kernel dropped some and their clients retried
+  a second later.
+
 ## 27.0.1 - 2026-11-12
 
 ### Bug Fixes

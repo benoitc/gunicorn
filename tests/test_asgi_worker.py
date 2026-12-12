@@ -166,6 +166,50 @@ class TestASGIWorkerInit:
         assert worker.worker_connections == 500
 
 
+class _ListenRecordingSocket(socket.socket):
+    """A socket that records the backlog of every listen() call."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.backlogs = []
+
+    def listen(self, *args):
+        self.backlogs.extend(args)
+        super().listen(*args)
+
+
+class TestASGIWorkerListen:
+    """The worker keeps the listen backlog the arbiter set."""
+
+    def test_the_server_listens_with_the_configured_backlog(self):
+        cfg = Config()
+        cfg.set('backlog', 1234)
+        cfg.set('asgi_lifespan', 'off')
+        sock = _ListenRecordingSocket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(('127.0.0.1', 0))
+        sock.listen(cfg.backlog)  # as the arbiter does (gunicorn/sock.py)
+        listener = mock.Mock(sock=sock)
+        worker = gasgi.ASGIWorker(
+            age=1,
+            ppid=os.getppid(),
+            sockets=[listener],
+            app=FakeApp(),
+            timeout=30,
+            cfg=cfg,
+            log=mock.Mock(),
+        )
+        worker.loop = asyncio.new_event_loop()
+        worker.alive = False  # create the servers, then shut down at once
+        try:
+            worker.loop.run_until_complete(worker._serve())
+        finally:
+            worker.loop.close()
+            sock.close()
+
+        assert len(worker.servers) == 1
+        assert sock.backlogs == [1234, 1234], sock.backlogs
+
+
 class TestASGIWorkerEventLoop:
     """Tests for event loop setup."""
 

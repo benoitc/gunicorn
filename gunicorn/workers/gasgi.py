@@ -188,9 +188,12 @@ class ASGIWorker(base.Worker):
 
         for sock in self.sockets:
             try:
+                # create_server() calls listen() on the socket again; without
+                # a backlog it would use the event loop's default of 100.
                 server = await self.loop.create_server(
                     lambda: ASGIProtocol(self),
                     sock=sock.sock,
+                    backlog=self.cfg.backlog,
                     ssl=ssl_context,
                     reuse_address=True,
                     start_serving=True,
