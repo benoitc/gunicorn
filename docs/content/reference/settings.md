@@ -587,6 +587,18 @@ Use lowercase for header and environment variable names, and put
 
     %({x-forwarded-for}i)s
 
+### `error_log_format`
+
+**Command line:** `--error-logformat STRING`
+
+**Default:** `'%(asctime)s [%(process)d] [%(levelname)s] %(message)s'`
+
+The error log format.
+
+This is a standard Python logging format string, as documented for
+``logging.Formatter``. The date format is fixed to
+``[%Y-%m-%d %H:%M:%S %z]`` for the ``%(asctime)s`` placeholder.
+
 ### `errorlog`
 
 **Command line:** `--error-logfile FILE`, `--log-file FILE`

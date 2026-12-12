@@ -195,3 +195,22 @@ def test_setup_twice_does_not_stack_syslog_handlers():
         for log in (logger.error_log, logger.access_log):
             for handler in list(log.handlers):
                 log.removeHandler(handler)
+
+
+def test_error_log_format(tmp_path):
+    logfile = tmp_path / "error.log"
+    cfg = Config()
+    cfg.set("errorlog", str(logfile))
+    cfg.set("error_log_format", "%(levelname)s: %(message)s")
+    logger = Logger(cfg)
+    logger.error("something failed")
+    for handler in logger.error_log.handlers:
+        handler.flush()
+    assert logfile.read_text() == "ERROR: something failed\n"
+
+
+def test_error_log_format_default():
+    cfg = Config()
+    assert cfg.error_log_format == (
+        "%(asctime)s [%(process)d] [%(levelname)s] %(message)s"
+    )

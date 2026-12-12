@@ -218,8 +218,9 @@ class Logger:
             os.dup2(self.logfile.fileno(), sys.stdout.fileno())
             os.dup2(self.logfile.fileno(), sys.stderr.fileno())
 
+        error_fmt = getattr(cfg, "error_log_format", None) or self.error_fmt
         self._set_handler(self.error_log, cfg.errorlog,
-                          logging.Formatter(self.error_fmt, self.datefmt))
+                          logging.Formatter(error_fmt, self.datefmt))
 
         # set gunicorn.access handler
         if cfg.accesslog is not None:

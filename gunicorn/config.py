@@ -1555,6 +1555,22 @@ class AccessLogFormat(Setting):
         """
 
 
+class ErrorLogFormat(Setting):
+    name = "error_log_format"
+    section = "Logging"
+    cli = ["--error-logformat"]
+    meta = "STRING"
+    validator = validate_string
+    default = "%(asctime)s [%(process)d] [%(levelname)s] %(message)s"
+    desc = """\
+        The error log format.
+
+        This is a standard Python logging format string, as documented for
+        ``logging.Formatter``. The date format is fixed to
+        ``[%Y-%m-%d %H:%M:%S %z]`` for the ``%(asctime)s`` placeholder.
+        """
+
+
 class ErrorLog(Setting):
     name = "errorlog"
     section = "Logging"
