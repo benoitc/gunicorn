@@ -433,6 +433,75 @@ class TestAsyncHTTP2EarlyHints:
         assert callable(conn.send_informational)
 
 
+def _asgi_protocol():
+    """An ASGI protocol wired to a mock transport, to read what it writes."""
+    from gunicorn.asgi.protocol import ASGIProtocol
+    from gunicorn.config import Config
+
+    worker = mock.MagicMock()
+    worker.cfg = Config()
+    worker.log = mock.MagicMock()
+    worker.log.access_log_enabled = False
+    worker.nr = 0
+    worker.max_requests = 10000
+    worker.alive = True
+    worker.state = {}
+
+    protocol = ASGIProtocol(worker)
+    protocol.transport = mock.Mock()
+    protocol._response_buffer = None
+    protocol._flow_control = mock.Mock()
+    protocol._flow_control.drain = mock.AsyncMock()
+    protocol._closed = False
+    return protocol
+
+
+def _asgi_request():
+    request = mock.Mock()
+    request.method = "GET"
+    request.path = "/"
+    request.raw_path = b"/"
+    request.query = ""
+    request.version = (1, 1)
+    request.scheme = "http"
+    request.headers = []
+    request.uri = "/"
+    request.should_close = mock.Mock(return_value=False)
+    request.content_length = 0
+    request.chunked = False
+    return request
+
+
+async def _run_informational(status):
+    """Run an app sending one informational response, then a 200.
+
+    Returns the bytes written to the wire and whether the connection is
+    kept alive afterwards.
+    """
+    from gunicorn.asgi.protocol import BodyReceiver
+
+    protocol = _asgi_protocol()
+    written = []
+    protocol.transport.write = mock.Mock(side_effect=written.append)
+
+    request = _asgi_request()
+    protocol._body_receiver = BodyReceiver(request, protocol)
+    protocol._body_receiver.set_complete()
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.informational",
+                    "status": status,
+                    "headers": [(b"content-length", b"3")]})
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-type", b"text/plain")]})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    protocol.app = app
+    keepalive = await protocol._handle_http_request(
+        request, ("127.0.0.1", 8000), ("127.0.0.1", 50000))
+    return b"".join(written), keepalive
+
+
 class TestASGIEarlyHints:
     """Test ASGI http.response.informational handling."""
 
@@ -471,3 +540,28 @@ class TestASGIEarlyHints:
         protocol = ASGIProtocol(worker)
         reason = protocol._get_reason_phrase(101)
         assert reason == "Switching Protocols"
+
+    @pytest.mark.parametrize("status", [200, 301, 404, 500, "103", None])
+    async def test_informational_rejects_non_1xx_status(self, status):
+        """A status that is not 1xx never reaches the wire.
+
+        RFC 9110 section 15.2: only a 1xx response is interim and followed
+        by a final response. Any other status is a complete response head,
+        so writing it here answers this request with it and leaves the real
+        response to be read as the answer to the next one.
+        """
+        wire, keepalive = await _run_informational(status)
+
+        assert wire.count(b"HTTP/1.1 ") == 1
+        assert wire.startswith(b"HTTP/1.1 200 OK\r\n")
+        assert b"content-length: 3" not in wire
+        assert keepalive is False
+
+    async def test_informational_103_still_precedes_the_response(self):
+        """103 Early Hints is interim: it is sent before the final response."""
+        wire, keepalive = await _run_informational(103)
+
+        assert wire.startswith(b"HTTP/1.1 103 Early Hints\r\n")
+        assert wire.count(b"HTTP/1.1 ") == 2
+        assert b"HTTP/1.1 200 OK\r\n" in wire
+        assert keepalive is True
