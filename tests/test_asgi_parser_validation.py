@@ -16,7 +16,9 @@ from gunicorn.asgi.parser import (
     InvalidHeaderName,
     InvalidChunkSize,
     ChunkMissingTerminator,
+    InvalidHTTPVersion,
     InvalidRequestLine,
+    InvalidRequestMethod,
     LimitRequestHeaders,
     LimitRequestLine,
     UnsupportedTransferCoding,
@@ -655,3 +657,69 @@ class TestRequestTargetNonAscii:
         parser = PythonProtocol(on_message_complete=lambda: done.append(1))
         parser.feed(b"GET /caf%C3%A9 HTTP/1.1\r\nHost: a\r\n\r\n")
         assert done == [1]
+
+
+class TestUnconventionalMethodStillAToken:
+    """RFC 9110 section 9.1: method = token, whatever the setting permits."""
+
+    @pytest.mark.parametrize("method", [
+        b"",            # not even one tchar
+        b"GE\x00T",     # NUL
+        b"GET\rX",      # bare CR
+        b"GE\tT",       # HTAB
+        b"GE\x7fT",     # DEL
+        b"G\xffT",      # outside ASCII
+        b"GET()",       # RFC 9110 5.6.2 delimiters
+        b"GE/T",
+        b"GE:T",
+    ])
+    def test_non_token_method_rejected(self, method):
+        parser = PythonProtocol(permit_unconventional_http_method=True)
+
+        with pytest.raises(InvalidRequestMethod):
+            parser.feed(method + b" / HTTP/1.1\r\nHost: a\r\n\r\n")
+
+    @pytest.mark.parametrize("method", [b"get", b"GE#T", b"GE", b"A" * 25])
+    def test_unconventional_token_method_accepted(self, method):
+        """What the setting is for: length, lowercase and "#"."""
+        done = []
+        parser = PythonProtocol(permit_unconventional_http_method=True,
+                                on_message_complete=lambda: done.append(1))
+        parser.feed(method + b" / HTTP/1.1\r\nHost: a\r\n\r\n")
+        assert done == [1]
+        assert parser.method == method
+
+    @pytest.mark.parametrize("method", [b"GE\x00T", b"get", b"GE"])
+    def test_rejected_without_the_setting(self, method):
+        with pytest.raises(InvalidRequestMethod):
+            PythonProtocol().feed(
+                method + b" / HTTP/1.1\r\nHost: a\r\n\r\n")
+
+
+class TestUnconventionalVersionGrammar:
+    """RFC 9112 section 2.3: HTTP-version is "HTTP/" DIGIT "." DIGIT."""
+
+    @pytest.mark.parametrize("version", [
+        b"HTTP/1.11",   # two digits
+        b"HTTP/1.+1",   # sign, which int() takes
+        b"HTTP/1.1_0",  # digit-group underscore, which int() takes
+        b"HTTP/1. 1",   # leading space, which int() takes
+    ])
+    def test_non_grammar_version_rejected(self, version):
+        parser = PythonProtocol(permit_unconventional_http_version=True)
+
+        with pytest.raises(InvalidHTTPVersion):
+            parser.feed(b"GET / " + version + b"\r\nHost: a\r\n\r\n")
+
+    def test_unconventional_minor_version_accepted(self):
+        """What the setting is for: an HTTP/1 minor other than 0 and 1."""
+        done = []
+        parser = PythonProtocol(permit_unconventional_http_version=True,
+                                on_message_complete=lambda: done.append(1))
+        parser.feed(b"GET / HTTP/1.9\r\nHost: a\r\n\r\n")
+        assert done == [1]
+        assert parser.http_version == (1, 9)
+
+    def test_rejected_without_the_setting(self):
+        with pytest.raises(InvalidHTTPVersion):
+            PythonProtocol().feed(b"GET / HTTP/1.9\r\nHost: a\r\n\r\n")

@@ -579,6 +579,12 @@ class PythonProtocol:
         if not self._permit_unconventional_http_method:
             if not self._is_valid_method(self.method):
                 raise InvalidRequestMethod(self.method.decode('latin-1'))
+        elif not self._is_valid_token(self.method):
+            # RFC 9110 section 9.1: method = token. The setting above lifts
+            # only gunicorn's own restrictions (length, lowercase, "#"), so a
+            # method that is not a token stays a 400 either way, as in the
+            # WSGI parser's unconditional TOKEN_RE check.
+            raise InvalidRequestMethod(self.method.decode('latin-1'))
 
         # RFC 9112 section 3.2.4: asterisk-form is only valid with OPTIONS.
         if self.path == b'*' and self.method != b'OPTIONS':
@@ -600,15 +606,17 @@ class PythonProtocol:
         else:
             if not self._permit_unconventional_http_version:
                 raise InvalidHTTPVersion(version.decode('latin-1'))
-            # Try to parse other HTTP/1.x versions if permitted
-            if version.startswith(b'HTTP/1.'):
-                try:
-                    minor = int(version[7:])
-                    self.http_version = (1, minor)
-                except ValueError:
-                    raise InvalidHTTPVersion(version.decode('latin-1'))
-            else:
+            # RFC 9112 section 2.3: HTTP-version is "HTTP/" DIGIT "." DIGIT.
+            # The setting above lifts only the refusal of HTTP/1 minor
+            # versions other than 0 and 1; the grammar holds either way, as in
+            # the WSGI parser's unconditional VERSION_RE check. int() on its
+            # own also takes a sign, a leading space and digit-group
+            # underscores, which read "HTTP/1.+1" as HTTP/1.1.
+            minor = version[7:]
+            if (not version.startswith(b'HTTP/1.')
+                    or len(minor) != 1 or not minor.isdigit()):
                 raise InvalidHTTPVersion(version.decode('latin-1'))
+            self.http_version = (1, int(minor))
 
         if self._on_message_begin:
             self._on_message_begin()
