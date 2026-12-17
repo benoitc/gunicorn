@@ -20,11 +20,12 @@ jobs:
          # Not testing Windows: tests need Unix-only fcntl, grp, pwd, etc.
          # FreeBSD: tested in separate freebsd.yml workflow
         python-version:
-         # Supporting Python 3.10 through 3.13
+         # Supporting Python 3.10 through 3.14
          - "3.10"
          - "3.11"
          - "3.12"
          - "3.13"
+         - "3.14"
          - "pypy-3.10"
         include:
          # Test on macos-latest (arm64) with recent versions
