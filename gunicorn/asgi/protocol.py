@@ -30,7 +30,7 @@ from gunicorn.asgi.uwsgi import AsyncUWSGIRequest
 from gunicorn.http.errors import InvalidResponseHeader, InvalidResponseHeaderName, NoMoreData
 from gunicorn.http.errors import ParseException as HTTPParseException
 from gunicorn.http.message import TOKEN_RE, HeaderPolicy
-from gunicorn.http.wsgi import HEADER_VALUE_RE
+from gunicorn.http.wsgi import HEADER_VALUE_RE, parse_response_content_length
 from gunicorn.http2 import negotiation
 from gunicorn.http2.errors import HTTP2ConnectionError, HTTP2ErrorCode, HTTP2StreamError
 from gunicorn.http2.stream import StreamState
@@ -92,6 +92,7 @@ def _validate_response_headers(headers):
     control characters, otherwise an app echoing request data into a
     header can split the response.
     """
+    seen_content_length = False
     for name, value in headers:
         if isinstance(name, str):
             name = name.encode("latin-1")
@@ -102,6 +103,11 @@ def _validate_response_headers(headers):
         if not _HEADER_VALUE_RE.fullmatch(value):
             # Pass only the name, the value may carry sensitive data
             raise InvalidResponseHeader('%r' % name)
+        if name.lower() == b"content-length":
+            if seen_content_length:
+                raise InvalidResponseHeader("'Content-Length'")
+            seen_content_length = True
+            parse_response_content_length(value)
 
 
 def _scan_response_headers(headers):
@@ -123,8 +129,14 @@ def _scan_response_headers(headers):
             raise InvalidResponseHeader('%r' % bname)
         lowered = bname.lower()
         if lowered == b"content-length":
+            # Same rule as the WSGI Response: one Content-Length, digits
+            # only (RFC 9110 section 8.6). The last one used to win here
+            # while every line was written out, and a value int() could
+            # not read was written out with no length applied at all.
+            if has_content_length:
+                raise InvalidResponseHeader("'Content-Length'")
             has_content_length = True
-            content_length_value = value
+            content_length_value = parse_response_content_length(bvalue)
         elif lowered == b"transfer-encoding":
             has_transfer_encoding = True
     return has_content_length, content_length_value, has_transfer_encoding

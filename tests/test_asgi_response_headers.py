@@ -93,6 +93,15 @@ INVALID_HEADERS = [
     [(b"x-name\r\nset-cookie", b"a")],
     [(b"x name", b"a")],
     [(b"", b"a")],
+    # RFC 9110 section 8.6: one Content-Length, 1*DIGIT. A second line
+    # or a value that is not digits leaves the body boundary ambiguous.
+    [(b"content-length", b"2"), (b"content-length", b"11")],
+    [(b"content-length", b"2"), (b"content-length", b"2")],
+    [(b"content-length", b"2, 11")],
+    [(b"content-length", b"-2")],
+    [(b"content-length", b"+2")],
+    [(b"content-length", b"")],
+    [(b"content-length", b"two")],
 ]
 
 
