@@ -28,6 +28,23 @@ STATUS_RE = re.compile(r'[0-9]{3}(?: [ \t\x21-\x7e\x80-\xff]*)?')
 log = logging.getLogger(__name__)
 
 
+def parse_response_content_length(value):
+    """Return a response Content-Length as an int, or reject it.
+
+    RFC 9110 section 8.6: Content-Length = 1*DIGIT. A sign, a list or
+    anything else is not a length a recipient can frame by, and writing
+    it out lets each hop on a kept-alive connection pick its own body
+    boundary. The value itself is not put in the error: like the other
+    response header checks, it may carry data that should not leak.
+    """
+    if isinstance(value, bytes):
+        value = value.decode("latin-1")
+    value = value.strip(" \t")
+    if not value or not value.isascii() or not value.isdigit():
+        raise InvalidResponseHeader("'Content-Length'")
+    return int(value)
+
+
 class FileWrapper:
 
     def __init__(self, filelike, blksize=8192):
@@ -408,7 +425,13 @@ class Response:
             value = value.strip(" \t")
             lname = name.lower()
             if lname == "content-length":
-                self.response_length = int(value)
+                # RFC 9110 section 8.6: a sender must not send more than
+                # one Content-Length, even with the same value repeated.
+                # Keeping the last one here while writing both out left
+                # the body boundary to whichever a proxy read first.
+                if self.response_length is not None:
+                    raise InvalidResponseHeader("'Content-Length'")
+                self.response_length = parse_response_content_length(value)
             elif util.is_hoppish(name):
                 if lname == "connection":
                     # handle websocket

@@ -1,6 +1,14 @@
 <span id="news"></span>
 # Changelog
 
+## Unreleased
+
+### Bug Fixes
+
+- Refuse a response with more than one `Content-Length` header, or a
+  `Content-Length` that is not digits only, instead of writing it out and
+  framing the body by the last value (RFC 9110 §8.6).
+
 ## 27.0.1 - 2026-11-12
 
 ### Bug Fixes

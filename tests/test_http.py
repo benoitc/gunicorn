@@ -871,3 +871,30 @@ def test_invalid_response_header_value_not_in_error():
         response.start_response("200 OK", [("X-Token", "secret\r\nSet-Cookie: x=1")])
     assert "secret" not in str(info.value)
     assert "X-Token" in str(info.value)
+
+
+@pytest.mark.parametrize("headers", [
+    [("Content-Length", "2"), ("Content-Length", "11")],
+    [("Content-Length", "2"), ("Content-Length", "2")],
+    [("Content-Length", "2, 11")],
+    [("Content-Length", "-2")],
+    [("Content-Length", "+2")],
+    [("Content-Length", "")],
+    [("Content-Length", "two")],
+])
+def test_response_rejects_ambiguous_content_length(headers):
+    """RFC 9110 section 8.6: one Content-Length, 1*DIGIT. Writing both
+    lines out while framing by the last one lets a proxy that reads the
+    first frame the next response on a kept-alive connection."""
+    from gunicorn.http.errors import InvalidResponseHeader
+
+    response = Response(mock.MagicMock(), mock.MagicMock(), None)
+    with pytest.raises(InvalidResponseHeader):
+        response.start_response("200 OK", headers)
+
+
+def test_response_content_length_with_ows():
+    response = Response(mock.MagicMock(), mock.MagicMock(), None)
+    response.start_response("200 OK", [("Content-Length", " 2\t")])
+    assert response.response_length == 2
+    assert response.headers == [("Content-Length", "2")]
