@@ -84,3 +84,48 @@ class TestProxyV2NonStreamRejected:
         # the proxy_protocol state without hanging on more data.
         parser.feed(data + b"GET / HTTP/1.1\r\nHost: e\r\n\r\n")
         assert parser.proxy_protocol_info['proxy_protocol'] == 'TCP4'
+
+
+class TestProxyV1BoundsAndFraming:
+    """v1 enforces the 107-byte limit, CRLF framing, and strict ASCII ports."""
+
+    def test_v1_oversized_single_chunk_rejected(self):
+        parser = PythonProtocol(proxy_protocol='v1')
+        with pytest.raises(InvalidProxyLine):
+            parser.feed(b"PROXY UNKNOWN " + b"A" * 100 + b"\r\n")
+
+    def test_v1_unterminated_header_rejected(self):
+        parser = PythonProtocol(proxy_protocol='v1')
+        with pytest.raises(InvalidProxyLine):
+            parser.feed(b"PROXY " + b"A" * 101)
+
+    def test_v1_exact_107_bytes_split_crlf_accepted(self):
+        parser = PythonProtocol(proxy_protocol='v1')
+        header = b"PROXY UNKNOWN " + b"A" * 91 + b"\r\n"
+        assert len(header) == 107
+        parser.feed(header[:-1])
+        assert parser.proxy_protocol_info is None
+        parser.feed(b"\nGET / HTTP/1.1\r\nHost: e\r\n\r\n")
+        assert parser.proxy_protocol_info['proxy_protocol'] == 'UNKNOWN'
+
+    def test_v1_bare_lf_rejected(self):
+        parser = PythonProtocol(proxy_protocol='v1')
+        with pytest.raises(InvalidProxyLine):
+            parser.feed(b"PROXY TCP4 192.168.0.1 192.168.0.11 56324 443\nGET / HTTP/1.1\r\n\r\n")
+
+    def test_v1_bare_cr_rejected(self):
+        parser = PythonProtocol(proxy_protocol='v1')
+        with pytest.raises(InvalidProxyLine):
+            parser.feed(b"PROXY UNKNOWN foo\rbar\r\n")
+
+    @pytest.mark.parametrize("port", ["+80", "-0", "8_0", "080", "65536"])
+    def test_v1_non_canonical_port_rejected(self, port):
+        parser = PythonProtocol(proxy_protocol='v1')
+        line = f"PROXY TCP4 192.168.0.1 192.168.0.11 {port} 443\r\n".encode("ascii")
+        with pytest.raises(InvalidProxyLine):
+            parser.feed(line)
+
+    def test_v1_port_zero_accepted(self):
+        parser = PythonProtocol(proxy_protocol='v1')
+        parser.feed(b"PROXY TCP4 192.168.0.1 192.168.0.11 0 443\r\n")
+        assert parser.proxy_protocol_info['client_port'] == 0

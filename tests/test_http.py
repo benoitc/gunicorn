@@ -871,3 +871,96 @@ def test_invalid_response_header_value_not_in_error():
         response.start_response("200 OK", [("X-Token", "secret\r\nSet-Cookie: x=1")])
     assert "secret" not in str(info.value)
     assert "X-Token" in str(info.value)
+
+
+def _proxy_v1_config():
+    from gunicorn.config import Config
+
+    cfg = Config()
+    cfg.set("proxy_protocol", "v1")
+    cfg.set("http_parser", "python")
+    return cfg
+
+
+def test_proxy_v1_unterminated_header_bounded():
+    """WSGI _parse_proxy_protocol_v1 rejects unterminated headers at 107 bytes."""
+    from gunicorn.http.errors import InvalidProxyLine
+    from gunicorn.http.parser import RequestParser
+
+    chunks_read = 0
+
+    def chunk_stream():
+        nonlocal chunks_read
+        chunks_read += 1
+        yield b"PROXY "
+        for _ in range(100):
+            chunks_read += 1
+            yield b"A" * 16
+
+    parser = RequestParser(_proxy_v1_config(), chunk_stream(), None)
+    with pytest.raises(InvalidProxyLine, match="too long"):
+        next(parser)
+    assert chunks_read <= 8
+
+
+def test_proxy_v1_oversized_line_rejected():
+    """WSGI _parse_proxy_protocol_v1 rejects lines longer than 107 bytes."""
+    from gunicorn.http.errors import InvalidProxyLine
+    from gunicorn.http.parser import RequestParser
+
+    line = b"PROXY UNKNOWN " + b"A" * 92 + b"\r\n"
+    assert len(line) == 108
+    parser = RequestParser(_proxy_v1_config(), [line + b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"], None)
+    with pytest.raises(InvalidProxyLine, match="too long"):
+        next(parser)
+
+
+@pytest.mark.parametrize("bad_header", [
+    b"PROXY TCP4 192.168.0.1 192.168.0.11 56324 443\n",
+    b"PROXY TCP4 192.168.0.1 192.168.0.11 56324\r443\r\n",
+], ids=["bare-lf", "bare-cr"])
+def test_proxy_v1_bare_lf_and_cr_rejected(bad_header):
+    """WSGI _parse_proxy_protocol_v1 rejects bare LF and bare CR framing."""
+    from gunicorn.http.errors import InvalidProxyLine
+    from gunicorn.http.parser import RequestParser
+
+    parser = RequestParser(_proxy_v1_config(), [bad_header + b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"], None)
+    with pytest.raises(InvalidProxyLine):
+        next(parser)
+
+
+@pytest.mark.parametrize("port", ["+80", "080", "8_0", "-0"])
+def test_proxy_v1_strict_ports_rejected(port):
+    """WSGI _parse_proxy_protocol_v1 rejects non-canonical port values."""
+    from gunicorn.http.errors import InvalidProxyLine
+    from gunicorn.http.parser import RequestParser
+
+    line = f"PROXY TCP4 192.168.0.1 192.168.0.11 {port} 443\r\n".encode("ascii")
+    parser = RequestParser(_proxy_v1_config(), [line + b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"], None)
+    with pytest.raises(InvalidProxyLine, match="invalid port"):
+        next(parser)
+
+
+def test_proxy_v1_strict_ports_and_max_length_accepted():
+    """WSGI _parse_proxy_protocol_v1 accepts port 0 and a split-CRLF 104-byte IPv6 header."""
+    from gunicorn.http.parser import RequestParser
+
+    ipv6 = (
+        b"PROXY TCP6 "
+        b"ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff "
+        b"ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff "
+        b"65535 65535\r\n"
+    )
+    assert len(ipv6) == 104
+    parser = RequestParser(
+        _proxy_v1_config(),
+        [ipv6[:-1], b"\nGET / HTTP/1.1\r\nHost: x\r\n\r\n"],
+        None,
+    )
+    req = next(parser)
+    assert req.proxy_protocol_info["proxy_protocol"] == "TCP6"
+    assert req.proxy_protocol_info["client_port"] == 65535
+
+    zero_port = b"PROXY TCP4 192.168.0.1 192.168.0.11 0 443\r\nGET / HTTP/1.1\r\nHost: x\r\n\r\n"
+    req_zero = next(RequestParser(_proxy_v1_config(), [zero_port], None))
+    assert req_zero.proxy_protocol_info["client_port"] == 0

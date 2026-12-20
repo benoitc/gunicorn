@@ -98,6 +98,19 @@ def _check_fast_parser(cfg):
 # PROXY protocol v2 constants
 PP_V2_SIGNATURE = b"\x0D\x0A\x0D\x0A\x00\x0D\x0A\x51\x55\x49\x54\x0A"
 
+# HAProxy PROXY protocol v1 spec section 2.1: 107 bytes maximum including CRLF.
+PP_V1_MAX_LENGTH = 107
+
+
+def _parse_proxy_v1_port(raw_port):
+    """Parse a PROXY protocol v1 TCP port (ASCII decimal 0..65535, no leading zeros)."""
+    if (not raw_port or len(raw_port) > 5
+            or not raw_port.isascii() or not raw_port.isdigit()
+            or (len(raw_port) > 1 and raw_port[0] == "0")):
+        return None
+    port = int(raw_port)
+    return port if port <= 65535 else None
+
 
 class PPCommand(IntEnum):
     """PROXY protocol v2 commands."""
@@ -769,15 +782,24 @@ class Request(Message):
 
         Returns buffer with v1 header consumed.
         """
-        # Read until we find \r\n
-        data = bytes(buf)
-        while b"\r\n" not in data:
+        while True:
+            idx = buf.find(b"\r\n", 0, PP_V1_MAX_LENGTH)
+            lf_idx = buf.find(
+                b"\n", 0, idx if idx != -1 else min(len(buf), PP_V1_MAX_LENGTH)
+            )
+            if lf_idx != -1:
+                raise InvalidProxyLine("bare LF in PROXY v1 header")
+            if idx != -1:
+                break
+            if (len(buf) >= PP_V1_MAX_LENGTH
+                    or (len(buf) == PP_V1_MAX_LENGTH - 1 and buf[-1:] != b"\r")):
+                raise InvalidProxyLine("PROXY v1 header too long")
             self.read_into(unreader, buf)
-            data = bytes(buf)
+        if b"\r" in buf[:idx]:
+            raise InvalidProxyLine("bare CR in PROXY v1 header")
 
-        idx = data.find(b"\r\n")
-        line = bytes_to_str(data[:idx])
-        remaining = bytearray(data[idx + 2:])
+        line = bytes_to_str(bytes(buf[:idx]))
+        remaining = bytearray(buf[idx + 2:])
 
         bits = line.split(" ")
 
@@ -805,13 +827,9 @@ class Request(Message):
             except OSError:
                 raise InvalidProxyLine(line)
 
-        try:
-            s_port = int(bits[4])
-            d_port = int(bits[5])
-        except ValueError:
-            raise InvalidProxyLine("invalid port %s" % line)
-
-        if not ((0 <= s_port <= 65535) and (0 <= d_port <= 65535)):
+        s_port = _parse_proxy_v1_port(bits[4])
+        d_port = _parse_proxy_v1_port(bits[5])
+        if s_port is None or d_port is None:
             raise InvalidProxyLine("invalid port %s" % line)
 
         # Set data

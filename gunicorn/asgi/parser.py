@@ -15,6 +15,7 @@ import struct
 from enum import IntEnum
 
 from gunicorn.http.body import CHUNK_EXT_RE
+from gunicorn.http.message import PP_V1_MAX_LENGTH, _parse_proxy_v1_port
 
 
 class ParseError(Exception):
@@ -338,13 +339,22 @@ class PythonProtocol:
 
         Format: PROXY <PROTO> <SRC_ADDR> <DST_ADDR> <SRC_PORT> <DST_PORT>\r\n
         """
-        # Find end of line
-        idx = self._buffer.find(b'\r\n')
+        idx = self._buffer.find(b'\r\n', 0, PP_V1_MAX_LENGTH)
+        lf_idx = self._buffer.find(
+            b'\n',
+            0,
+            idx if idx != -1 else min(len(self._buffer), PP_V1_MAX_LENGTH),
+        )
+        if lf_idx != -1:
+            raise InvalidProxyLine("Bare LF in PROXY v1 header")
         if idx == -1:
-            # Need more data - v1 header can be up to 107 bytes
-            if len(self._buffer) > 107:
+            if (len(self._buffer) >= PP_V1_MAX_LENGTH
+                    or (len(self._buffer) == PP_V1_MAX_LENGTH - 1
+                        and self._buffer[-1:] != b'\r')):
                 raise InvalidProxyLine("PROXY v1 header too long")
             return False
+        if b'\r' in self._buffer[:idx]:
+            raise InvalidProxyLine("Bare CR in PROXY v1 header")
 
         line = bytes(self._buffer[:idx]).decode('latin-1')
         del self._buffer[:idx + 2]
@@ -381,14 +391,10 @@ class PythonProtocol:
             except (OSError, ValueError):
                 raise InvalidProxyLine("Invalid PROXY v1 %s address" % proto)
 
-            try:
-                s_port = int(parts[4])
-                d_port = int(parts[5])
-            except ValueError as e:
-                raise InvalidProxyLine("Invalid PROXY v1 port: %s" % e)
-
-            if not (0 <= s_port <= 65535 and 0 <= d_port <= 65535):
-                raise InvalidProxyLine("Invalid PROXY v1 port range")
+            s_port = _parse_proxy_v1_port(parts[4])
+            d_port = _parse_proxy_v1_port(parts[5])
+            if s_port is None or d_port is None:
+                raise InvalidProxyLine("Invalid PROXY v1 port")
 
             self._proxy_protocol_info = {
                 'proxy_protocol': proto,
