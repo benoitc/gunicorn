@@ -655,3 +655,35 @@ class TestRequestTargetNonAscii:
         parser = PythonProtocol(on_message_complete=lambda: done.append(1))
         parser.feed(b"GET /caf%C3%A9 HTTP/1.1\r\nHost: a\r\n\r\n")
         assert done == [1]
+
+
+class TestTrailerFieldLineValidation:
+    """RFC 9112 section 7.1.2: trailer lines are field lines and must be
+    validated like header field lines, as the WSGI parser already does."""
+
+    @staticmethod
+    def _feed(trailer):
+        done = []
+        parser = PythonProtocol(on_message_complete=lambda: done.append(1))
+        parser.feed(
+            b"POST /a HTTP/1.1\r\nHost: a\r\n"
+            b"Transfer-Encoding: chunked\r\n\r\n"
+            b"3\r\nabc\r\n0\r\n" + trailer + b"\r\n")
+        return done
+
+    def test_valid_trailer_accepted(self):
+        assert self._feed(b"X-Checksum: abc\r\n") == [1]
+
+    @pytest.mark.parametrize("trailer", [
+        b"GET /evil HTTP/1.1\r\n",
+        b" X-Folded: 1\r\n",
+        b"X-Test : 1\r\n",
+        b"X@Test: 1\r\n",
+        b"X-Test: a\x0bb\r\n",
+        b"Content-Length\x0b: 44\r\n",
+        b"Content-Length: 44\r\n",
+        b": 1\r\n",
+    ])
+    def test_malformed_trailer_rejected(self, trailer):
+        with pytest.raises(ParseError):
+            self._feed(trailer)
