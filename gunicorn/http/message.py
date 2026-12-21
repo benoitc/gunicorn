@@ -104,9 +104,9 @@ PP_V1_MAX_LENGTH = 107
 
 def _parse_proxy_v1_port(raw_port):
     """Parse a PROXY protocol v1 TCP port (ASCII decimal 0..65535, no leading zeros)."""
-    if (not raw_port or len(raw_port) > 5
-            or not raw_port.isascii() or not raw_port.isdigit()
-            or (len(raw_port) > 1 and raw_port[0] == "0")):
+    if not (raw_port.isascii() and raw_port.isdigit()):
+        return None
+    if len(raw_port) > 5 or (len(raw_port) > 1 and raw_port[0] == "0"):
         return None
     port = int(raw_port)
     return port if port <= 65535 else None
