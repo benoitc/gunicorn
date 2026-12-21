@@ -931,13 +931,26 @@ class PythonProtocol:
                 if self._header_count > (self._limit_request_fields or DEFAULT_MAX_FIELDS):
                     raise LimitRequestHeaders("Too many trailer fields")
 
+                # RFC 9112 section 7.1.2: a trailer section is a sequence
+                # of field lines, so validate each one exactly like a
+                # header field line (RFC 9110 sections 5.1 and 5.5, and
+                # RFC 9112 section 5.1: no whitespace before the colon).
+                # Skipping malformed lines here would let this parser
+                # frame a message the WSGI parser rejects.
+                colon = line.find(b':')
+                if colon == -1:
+                    raise InvalidHeader("Missing colon in trailer field")
+                name = line[:colon]
+                if not self._is_valid_token(name):
+                    raise InvalidHeaderName(name.decode('latin-1'))
+                value = line[colon + 1:].strip(b" \t")
+                if self._has_invalid_header_chars(value):
+                    raise InvalidHeader("Invalid characters in trailer value")
+
                 # RFC 9110 section 6.5.1: reject fields that must not appear
                 # in trailers.
-                colon = line.find(b':')
-                if colon > 0:
-                    name = line[:colon].strip(b' \t').lower()
-                    if name in RFC9110_6_5_1_FORBIDDEN_TRAILER:
-                        raise InvalidHeaderName(name.decode('latin-1'))
+                if name.lower() in RFC9110_6_5_1_FORBIDDEN_TRAILER:
+                    raise InvalidHeaderName(name.decode('latin-1'))
 
         return False
 
