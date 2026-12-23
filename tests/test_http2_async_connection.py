@@ -1791,3 +1791,68 @@ class TestWriteDrain:
         assert not sender.done()
         writer.release.set()
         assert await asyncio.wait_for(sender, timeout=1) is True
+
+
+class TestAsyncErrorAfterHeaders:
+    """Refusing a duplicate final HEADERS or late trailers leaves HPACK intact."""
+
+    async def _open(self, end_stream=True):
+        from gunicorn.http2.async_connection import AsyncHTTP2Connection
+
+        reader = MockAsyncReader()
+        writer = MockAsyncWriter()
+        conn = AsyncHTTP2Connection(MockConfig(), reader, writer, ('127.0.0.1', 12345))
+        client = create_client_connection()
+        await conn.initiate_connection()
+        client.receive_data(writer.get_written_data())
+        writer.clear()
+        reader.set_data(client.data_to_send())
+        await conn.receive_data()
+        client.send_headers(1, [
+            (':method', 'GET' if end_stream else 'POST'),
+            (':path', '/'),
+            (':scheme', 'https'),
+            (':authority', 'localhost'),
+        ], end_stream=end_stream)
+        reader.set_data(client.data_to_send())
+        await conn.receive_data()
+        return conn, client, reader, writer
+
+    @pytest.mark.asyncio
+    async def test_send_response_after_headers_preserves_hpack_for_later_streams(self):
+        import h2.events
+
+        conn, client, reader, writer = await self._open()
+        assert await conn.send_response_headers(
+            1, [(':status', '200'), ('content-length', '3')]) is True
+        table = len(conn.h2_conn.encoder.header_table.dynamic_entries)
+
+        assert await conn.send_response(1, 500, [('x-extra', '1')], b"err") is False
+        assert len(conn.h2_conn.encoder.header_table.dynamic_entries) == table
+        await conn.send_error(1, 500, "boom")
+        client.receive_data(writer.get_written_data())
+        writer.clear()
+
+        client.send_headers(3, [
+            (':method', 'GET'),
+            (':path', '/next'),
+            (':scheme', 'https'),
+            (':authority', 'localhost'),
+        ], end_stream=True)
+        reader.set_data(client.data_to_send())
+        await conn.receive_data()
+        assert await conn.send_response(
+            3, 200, [('content-length', '3')], b"abc") is True
+        events = client.receive_data(writer.get_written_data())
+        headers = [dict(e.headers) for e in events
+                   if isinstance(e, h2.events.ResponseReceived)]
+        assert headers == [{b':status': b'200', b'content-length': b'3'}]
+
+    @pytest.mark.asyncio
+    async def test_trailers_after_response_ended_are_refused(self):
+        conn, _, _, _ = await self._open(end_stream=False)
+        assert await conn.send_response(
+            1, 200, [('content-length', '2')], b"ok") is True
+        table = len(conn.h2_conn.encoder.header_table.dynamic_entries)
+        assert await conn.send_trailers(1, [('x-checksum', 'abc')]) is False
+        assert len(conn.h2_conn.encoder.header_table.dynamic_entries) == table
