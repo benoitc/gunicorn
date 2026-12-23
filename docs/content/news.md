@@ -1,6 +1,13 @@
 <span id="news"></span>
 # Changelog
 
+## Unreleased
+
+### Bug Fixes
+
+- Honour positive `limit_request_line` values above 8190 instead of silently
+  capping them to 8190 ([#3171](https://github.com/benoitc/gunicorn/issues/3171)).
+
 ## 27.0.1 - 2026-11-12
 
 ### Bug Fixes
