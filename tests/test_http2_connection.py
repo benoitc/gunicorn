@@ -1950,6 +1950,26 @@ class TestErrorAfterHeaders:
         resets = [e for e in events if isinstance(e, h2.events.StreamReset)]
         assert [r.error_code for r in resets] == [h2.errors.ErrorCodes.INTERNAL_ERROR]
 
+    def test_trailers_after_response_ended_are_refused(self):
+        from gunicorn.http2.connection import HTTP2ServerConnection
+
+        sock = MockSocket()
+        conn = HTTP2ServerConnection(MockConfig(), sock, ('127.0.0.1', 12345))
+        conn.initiate_connection()
+        client = create_client_connection()
+        conn.receive_data(client.data_to_send())
+        client.receive_data(sock.get_sent_data())
+        client.send_headers(1, [
+            (':method', 'POST'), (':path', '/upload'),
+            (':scheme', 'https'), (':authority', 'localhost'),
+        ], end_stream=False)
+        conn.receive_data(client.data_to_send())
+
+        assert conn.send_response(1, 200, [('content-length', '2')], b"ok") is True
+        table = len(conn.h2_conn.encoder.header_table.dynamic_entries)
+        assert conn.send_trailers(1, [('x-checksum', 'abc')]) is False
+        assert len(conn.h2_conn.encoder.header_table.dynamic_entries) == table
+
 
 class TestSocketTimeouts:
     """An idle connection or a stalled body read cannot hold the thread forever."""

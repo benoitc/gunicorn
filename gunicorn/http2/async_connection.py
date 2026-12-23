@@ -619,35 +619,18 @@ class AsyncHTTP2Connection:
         Returns:
             bool: True if response sent, False if stream was already closed
         """
-        stream = self.streams.get(stream_id)
-        if stream is None:
-            # Stream was already cleaned up (reset/closed) - return gracefully
-            return False
-
         # Build response headers with :status pseudo-header
         response_headers = [(':status', str(status))]
         for name, value in headers:
             response_headers.append((name.lower(), str(value)))
 
         end_stream = body is None or len(body) == 0
-
-        try:
-            # Send headers
-            def queue():
-                self.h2_conn.send_headers(stream_id, response_headers, end_stream=end_stream)
-                stream.send_headers(response_headers, end_stream=end_stream)
-
-            await self._send(queue)
-
-            # Send body if present
-            if body and len(body) > 0:
-                await self.send_data(stream_id, body, end_stream=True)
-            return True
-        except (_h2_exceptions.StreamClosedError, _h2_exceptions.StreamIDTooLowError):
-            # Stream was reset by client - clean up gracefully
-            stream.close()
-            self.cleanup_stream(stream_id)
+        if not await self.send_response_headers(
+                stream_id, response_headers, end_stream=end_stream):
             return False
+        if body and len(body) > 0:
+            await self.send_data(stream_id, body, end_stream=True)
+        return True
 
     def _signal_window(self):
         """Wake response tasks waiting for send credit."""
@@ -790,6 +773,9 @@ class AsyncHTTP2Connection:
             if lname.startswith(':'):
                 raise HTTP2Error(f"Pseudo-header '{name}' not allowed in trailers")
             trailer_headers.append((lname, str(value)))
+
+        if not stream.can_send:
+            return False
 
         try:
             # Send trailers with end_stream=True

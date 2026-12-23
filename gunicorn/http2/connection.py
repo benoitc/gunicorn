@@ -897,6 +897,9 @@ class HTTP2ServerConnection:
                 raise HTTP2Error(f"Pseudo-header '{name}' not allowed in trailers")
             trailer_headers.append((lname, str(value)))
 
+        if not stream.can_send:
+            return False
+
         try:
             # Send trailers with end_stream=True
             self.h2_conn.send_headers(stream_id, trailer_headers, end_stream=True)
