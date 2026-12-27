@@ -247,7 +247,13 @@ def close_sockets(listeners, unlink=True):
         sock_name = sock.getsockname()
         sock.close()
         if unlink and _sock_type(sock_name) is UnixSocket:
-            os.unlink(sock_name)
+            is_abstract = (
+                sock_name.startswith(b'\0')
+                if isinstance(sock_name, bytes)
+                else sock_name.startswith('\0')
+            )
+            if not is_abstract:
+                os.unlink(sock_name)
 
 
 def _get_alpn_protocols(conf):
