@@ -158,10 +158,12 @@ class UnixSocket(BaseSocket):
 
     def bind(self, sock):
         old_umask = os.umask(self.conf.umask)
-        sock.bind(self.cfg_addr)
-        if not self.cfg_addr.startswith('\0'):
-            util.chown(self.cfg_addr, self.conf.uid, self.conf.gid)
-        os.umask(old_umask)
+        try:
+            sock.bind(self.cfg_addr)
+            if not self.cfg_addr.startswith('\0'):
+                util.chown(self.cfg_addr, self.conf.uid, self.conf.gid)
+        finally:
+            os.umask(old_umask)
 
 
 def _sock_type(addr):
