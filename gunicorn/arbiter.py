@@ -196,32 +196,32 @@ class Arbiter:
                     self.systemd = True
                     fds = range(systemd.SD_LISTEN_FDS_START,
                                 systemd.SD_LISTEN_FDS_START + listen_fds)
-    
+
                 elif self.master_pid:
                     fds = []
                     for fd in os.environ.pop('GUNICORN_FD').split(','):
                         fds.append(int(fd))
-    
+
                 if not (self.cfg.reuse_port and hasattr(socket, 'SO_REUSEPORT')):
                     self.LISTENERS = sock.create_sockets(self.cfg, self.log, fds)
-    
+
             listeners_str = ",".join([str(lnr) for lnr in self.LISTENERS])
             self.log.debug("Arbiter booted")
             self.log.info("Listening at: %s (%s)", listeners_str, self.pid)
             self.log.info("Using worker: %s", self.cfg.worker_class_str)
             systemd.sd_notify("READY=1\nSTATUS=Gunicorn arbiter booted", self.log)
-    
+
             # check worker class requirements
             if hasattr(self.worker_class, "check_config"):
                 self.worker_class.check_config(self.cfg, self.log)
-    
+
             # Start dirty arbiter if configured
             if self.cfg.dirty_workers > 0 and self.cfg.dirty_apps:
                 self.spawn_dirty_arbiter()
-    
+
             # Note: control socket server is started after initial workers spawn
             # to avoid fork deadlocks with asyncio
-    
+
             self.cfg.when_ready(self)
         except BaseException:
             if os.getpid() == self.pid:
