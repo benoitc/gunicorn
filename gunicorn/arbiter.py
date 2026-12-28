@@ -59,6 +59,7 @@ class Arbiter:
 
         # Signal queue - SimpleQueue is reentrant-safe for signal handlers
         self.SIG_QUEUE = queue.SimpleQueue()
+        self._prev_signals = {}
 
         self.setup(app)
 
@@ -187,40 +188,46 @@ class Arbiter:
 
         self.init_signals()
 
-        if not self.LISTENERS:
-            fds = None
-            listen_fds = systemd.listen_fds()
-            if listen_fds:
-                self.systemd = True
-                fds = range(systemd.SD_LISTEN_FDS_START,
-                            systemd.SD_LISTEN_FDS_START + listen_fds)
-
-            elif self.master_pid:
-                fds = []
-                for fd in os.environ.pop('GUNICORN_FD').split(','):
-                    fds.append(int(fd))
-
-            if not (self.cfg.reuse_port and hasattr(socket, 'SO_REUSEPORT')):
-                self.LISTENERS = sock.create_sockets(self.cfg, self.log, fds)
-
-        listeners_str = ",".join([str(lnr) for lnr in self.LISTENERS])
-        self.log.debug("Arbiter booted")
-        self.log.info("Listening at: %s (%s)", listeners_str, self.pid)
-        self.log.info("Using worker: %s", self.cfg.worker_class_str)
-        systemd.sd_notify("READY=1\nSTATUS=Gunicorn arbiter booted", self.log)
-
-        # check worker class requirements
-        if hasattr(self.worker_class, "check_config"):
-            self.worker_class.check_config(self.cfg, self.log)
-
-        # Start dirty arbiter if configured
-        if self.cfg.dirty_workers > 0 and self.cfg.dirty_apps:
-            self.spawn_dirty_arbiter()
-
-        # Note: control socket server is started after initial workers spawn
-        # to avoid fork deadlocks with asyncio
-
-        self.cfg.when_ready(self)
+        try:
+            if not self.LISTENERS:
+                fds = None
+                listen_fds = systemd.listen_fds()
+                if listen_fds:
+                    self.systemd = True
+                    fds = range(systemd.SD_LISTEN_FDS_START,
+                                systemd.SD_LISTEN_FDS_START + listen_fds)
+    
+                elif self.master_pid:
+                    fds = []
+                    for fd in os.environ.pop('GUNICORN_FD').split(','):
+                        fds.append(int(fd))
+    
+                if not (self.cfg.reuse_port and hasattr(socket, 'SO_REUSEPORT')):
+                    self.LISTENERS = sock.create_sockets(self.cfg, self.log, fds)
+    
+            listeners_str = ",".join([str(lnr) for lnr in self.LISTENERS])
+            self.log.debug("Arbiter booted")
+            self.log.info("Listening at: %s (%s)", listeners_str, self.pid)
+            self.log.info("Using worker: %s", self.cfg.worker_class_str)
+            systemd.sd_notify("READY=1\nSTATUS=Gunicorn arbiter booted", self.log)
+    
+            # check worker class requirements
+            if hasattr(self.worker_class, "check_config"):
+                self.worker_class.check_config(self.cfg, self.log)
+    
+            # Start dirty arbiter if configured
+            if self.cfg.dirty_workers > 0 and self.cfg.dirty_apps:
+                self.spawn_dirty_arbiter()
+    
+            # Note: control socket server is started after initial workers spawn
+            # to avoid fork deadlocks with asyncio
+    
+            self.cfg.when_ready(self)
+        except BaseException:
+            if os.getpid() == self.pid:
+                self._restore_signals()
+            raise
+        self._prev_signals = {}
 
     def init_signals(self):
         """\
@@ -229,10 +236,32 @@ class Arbiter:
         """
         self.log.close_on_exec()
 
-        # initialize all signals
-        for s in self.SIGNALS:
-            signal.signal(s, self.signal)
-        signal.signal(signal.SIGCHLD, self.signal_chld)
+        # initialize all signals and save previous handlers for rollback
+        registered = {}
+        try:
+            for s in self.SIGNALS:
+                prev = signal.signal(s, self.signal)
+                if s not in self._prev_signals:
+                    registered[s] = prev
+            prev = signal.signal(signal.SIGCHLD, self.signal_chld)
+            if signal.SIGCHLD not in self._prev_signals:
+                registered[signal.SIGCHLD] = prev
+        except BaseException:
+            self._prev_signals.update(registered)
+            self._restore_signals()
+            raise
+        self._prev_signals.update(registered)
+
+    def _restore_signals(self):
+        """Restore signal handlers saved by init_signals()."""
+        prev_signals = self._prev_signals
+        self._prev_signals = {}
+        for s, handler in prev_signals.items():
+            if handler is not None:
+                try:
+                    signal.signal(s, handler)
+                except (OSError, ValueError, TypeError):
+                    pass
 
     def signal(self, sig, frame):
         """Signal handler - NO LOGGING, just queue the signal."""
