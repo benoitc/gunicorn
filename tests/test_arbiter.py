@@ -1136,7 +1136,7 @@ class TestStartSignalRestoration:
         finally:
             for s, handler in saved.items():
                 if handler is not None:
-                    signal.signal(s, handl
+                    signal.signal(s, handler)
 
     def test_start_skips_restore_in_forked_child(self):
         """A forked child exiting via SystemExit does not trigger master signal rollback."""
