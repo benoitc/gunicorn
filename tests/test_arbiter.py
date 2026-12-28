@@ -1023,3 +1023,320 @@ class TestDirtyArbiterOrphanCleanup:
             mock_dirty_arbiter.assert_called_once()
             call_kwargs = mock_dirty_arbiter.call_args[1]
             assert call_kwargs.get('pidfile') == pidfile_path
+
+
+class TestStartSignalRestoration:
+    """Tests that Arbiter.start() restores signal handlers on startup failure."""
+
+    def test_start_restores_signals_on_socket_failure(self):
+        """Custom, SIG_IGN, and SIGCHLD handlers are restored when sock.create_sockets raises."""
+        arbiter = gunicorn.arbiter.Arbiter(DummyApplication())
+        arbiter.LISTENERS = []
+        tracked = list(arbiter.SIGNALS) + [signal.SIGCHLD]
+        saved = {s: signal.getsignal(s) for s in tracked}
+
+        def custom_handler(_sig, _frame):
+            pass
+
+        def custom_chld_handler(_sig, _frame):
+            pass
+
+        try:
+            signal.signal(signal.SIGUSR1, custom_handler)
+            signal.signal(signal.SIGUSR2, signal.SIG_IGN)
+            signal.signal(signal.SIGCHLD, custom_chld_handler)
+            expected = {s: signal.getsignal(s) for s in tracked}
+            with mock.patch(
+                'gunicorn.arbiter.sock.create_sockets',
+                side_effect=OverflowError('bind(): port must be 0-65535.'),
+            ):
+                with pytest.raises(OverflowError):
+                    arbiter.start()
+            for s in tracked:
+                assert signal.getsignal(s) == expected[s], (
+                    f"Signal {s} was not restored after startup failure"
+                )
+            assert not arbiter._prev_signals
+        finally:
+            for s, handler in saved.items():
+                if handler is not None:
+                    signal.signal(s, handler)
+
+    def test_start_restores_signals_on_system_exit(self):
+        """Signal handlers are restored when startup exits via SystemExit."""
+        arbiter = gunicorn.arbiter.Arbiter(DummyApplication())
+        arbiter.LISTENERS = []
+        tracked = list(arbiter.SIGNALS) + [signal.SIGCHLD]
+        saved = {s: signal.getsignal(s) for s in tracked}
+
+        def custom_handler(_sig, _frame):
+            pass
+
+        try:
+            signal.signal(signal.SIGUSR1, custom_handler)
+            expected = {s: signal.getsignal(s) for s in tracked}
+            with mock.patch(
+                'gunicorn.arbiter.sock.create_sockets',
+                side_effect=SystemExit(1),
+            ):
+                with pytest.raises(SystemExit):
+                    arbiter.start()
+            for s in tracked:
+                assert signal.getsignal(s) == expected[s]
+            assert not arbiter._prev_signals
+        finally:
+            for s, handler in saved.items():
+                if handler is not None:
+                    signal.signal(s, handler)
+
+    def test_start_restores_signals_on_check_config_failure(self):
+        """Signal handlers are restored when worker_class.check_config raises."""
+        arbiter = gunicorn.arbiter.Arbiter(DummyApplication())
+        arbiter.LISTENERS = []
+        tracked = list(arbiter.SIGNALS) + [signal.SIGCHLD]
+        saved = {s: signal.getsignal(s) for s in tracked}
+        worker_cls = mock.Mock()
+        worker_cls.check_config.side_effect = RuntimeError('bad worker config')
+        arbiter.worker_class = worker_cls
+        try:
+            with mock.patch(
+                'gunicorn.arbiter.sock.create_sockets',
+                return_value=[],
+            ):
+                with pytest.raises(RuntimeError, match='bad worker config'):
+                    arbiter.start()
+            for s in tracked:
+                assert signal.getsignal(s) == saved[s]
+            assert not arbiter._prev_signals
+        finally:
+            for s, handler in saved.items():
+                if handler is not None:
+                    signal.signal(s, handler)
+
+    def test_start_restores_signals_on_spawn_dirty_arbiter_failure(self):
+        """Signal handlers are restored when spawn_dirty_arbiter raises."""
+        arbiter = gunicorn.arbiter.Arbiter(DummyApplication())
+        arbiter.LISTENERS = []
+        arbiter.cfg.set('dirty_workers', 1)
+        arbiter.cfg.set('dirty_apps', ['test:app'])
+        tracked = list(arbiter.SIGNALS) + [signal.SIGCHLD]
+        saved = {s: signal.getsignal(s) for s in tracked}
+        try:
+            with mock.patch('gunicorn.arbiter.sock.create_sockets', return_value=[]), \
+                 mock.patch.object(
+                     arbiter,
+                     'spawn_dirty_arbiter',
+                     side_effect=RuntimeError('dirty spawn failed'),
+                 ):
+                with pytest.raises(RuntimeError, match='dirty spawn failed'):
+                    arbiter.start()
+            for s in tracked:
+                assert signal.getsignal(s) == saved[s]
+            assert not arbiter._prev_signals
+        finally:
+            for s, handler in saved.items():
+                if handler is not None:
+                    signal.signal(s, handler)
+
+    def test_start_skips_restore_in_forked_child(self):
+        """A forked child exiting via SystemExit does not trigger master signal rollback."""
+        arbiter = gunicorn.arbiter.Arbiter(DummyApplication())
+        arbiter.LISTENERS = []
+        arbiter.cfg.set('dirty_workers', 1)
+        arbiter.cfg.set('dirty_apps', ['test:app'])
+        tracked = list(arbiter.SIGNALS) + [signal.SIGCHLD]
+        saved = {s: signal.getsignal(s) for s in tracked}
+        current_pid = [os.getpid()]
+
+        def simulate_child_exit():
+            current_pid[0] += 1
+            raise SystemExit(0)
+
+        try:
+            with mock.patch('gunicorn.arbiter.sock.create_sockets', return_value=[]), \
+                 mock.patch.object(arbiter, 'spawn_dirty_arbiter', side_effect=simulate_child_exit), \
+                 mock.patch.object(arbiter, '_restore_signals') as mock_restore, \
+                 mock.patch('gunicorn.arbiter.os.getpid', side_effect=lambda: current_pid[0]):
+                with pytest.raises(SystemExit):
+                    arbiter.start()
+            mock_restore.assert_not_called()
+        finally:
+            for s, handler in saved.items():
+                if handler is not None:
+                    signal.signal(s, handler)
+
+    def test_start_restores_signals_on_when_ready_failure(self):
+        """Signal handlers are restored when when_ready hook raises."""
+        arbiter = gunicorn.arbiter.Arbiter(DummyApplication())
+        arbiter.LISTENERS = []
+        tracked = list(arbiter.SIGNALS) + [signal.SIGCHLD]
+        saved = {s: signal.getsignal(s) for s in tracked}
+
+        def custom_handler(_sig, _frame):
+            pass
+
+        def failing_hook(_server):
+            raise RuntimeError('when_ready failed')
+
+        arbiter.cfg.set('when_ready', failing_hook)
+        try:
+            signal.signal(signal.SIGUSR1, custom_handler)
+            expected = {s: signal.getsignal(s) for s in tracked}
+            with mock.patch(
+                'gunicorn.arbiter.sock.create_sockets',
+                return_value=[],
+            ):
+                with pytest.raises(RuntimeError, match='when_ready failed'):
+                    arbiter.start()
+            for s in tracked:
+                assert signal.getsignal(s) == expected[s]
+            assert not arbiter._prev_signals
+        finally:
+            for s, handler in saved.items():
+                if handler is not None:
+                    signal.signal(s, handler)
+
+    def test_start_on_starting_failure_does_not_touch_signals(self):
+        """When on_starting raises before init_signals, signals are untouched."""
+        arbiter = gunicorn.arbiter.Arbiter(DummyApplication())
+        arbiter.LISTENERS = []
+        tracked = list(arbiter.SIGNALS) + [signal.SIGCHLD]
+        saved = {s: signal.getsignal(s) for s in tracked}
+
+        def failing_on_starting(_server):
+            raise RuntimeError('on_starting failed')
+
+        arbiter.cfg.set('on_starting', failing_on_starting)
+        with mock.patch.object(arbiter, 'init_signals') as mock_init:
+            with pytest.raises(RuntimeError, match='on_starting failed'):
+                arbiter.start()
+        mock_init.assert_not_called()
+        for s in tracked:
+            assert signal.getsignal(s) == saved[s]
+        assert not arbiter._prev_signals
+
+    def test_start_clears_prev_signals_on_success(self):
+        """Successful start() releases saved signal handler references."""
+        arbiter = gunicorn.arbiter.Arbiter(DummyApplication())
+        arbiter.LISTENERS = []
+        tracked = list(arbiter.SIGNALS) + [signal.SIGCHLD]
+        saved = {s: signal.getsignal(s) for s in tracked}
+        try:
+            with mock.patch('gunicorn.arbiter.sock.create_sockets', return_value=[]):
+                arbiter.start()
+            assert not arbiter._prev_signals
+        finally:
+            for s, handler in saved.items():
+                if handler is not None:
+                    signal.signal(s, handler)
+
+    def test_init_signals_restores_on_partial_failure(self):
+        """Partially registered handlers are rolled back if signal.signal fails."""
+        arbiter = gunicorn.arbiter.Arbiter(DummyApplication())
+        calls = []
+
+        def fake_signal(sig, handler):
+            calls.append((sig, handler))
+            if len(calls) == 1:
+                return 'prev_0'
+            if len(calls) == 2:
+                return None  # simulate C-level handler unknown to Python
+            if len(calls) == 3:
+                raise ValueError('signal only works in main thread')
+            return signal.SIG_DFL
+
+        with mock.patch('signal.signal', side_effect=fake_signal):
+            with pytest.raises(ValueError, match='main thread'):
+                arbiter.init_signals()
+
+        assert calls[3:] == [(arbiter.SIGNALS[0], 'prev_0')]
+        assert not arbiter._prev_signals
+
+    def test_init_signals_restores_on_sigchld_failure(self):
+        """All SIGNALS are rolled back if registering SIGCHLD fails."""
+        arbiter = gunicorn.arbiter.Arbiter(DummyApplication())
+        restored = []
+
+        def fake_signal(sig, handler):
+            if sig == signal.SIGCHLD and handler == arbiter.signal_chld:
+                raise ValueError('sigchld failed')
+            if handler == arbiter.signal:
+                return f'prev_{sig}'
+            restored.append((sig, handler))
+            return signal.SIG_DFL
+
+        with mock.patch('signal.signal', side_effect=fake_signal):
+            with pytest.raises(ValueError, match='sigchld failed'):
+                arbiter.init_signals()
+
+        assert restored == [(s, f'prev_{s}') for s in arbiter.SIGNALS]
+        assert not arbiter._prev_signals
+
+    def test_init_signals_repeated_preserves_original_handlers(self):
+        """Repeated init_signals() calls keep the original pre-gunicorn handlers."""
+        arbiter = gunicorn.arbiter.Arbiter(DummyApplication())
+        current = {s: f'orig_{s}' for s in list(arbiter.SIGNALS) + [signal.SIGCHLD]}
+
+        def fake_signal(sig, handler):
+            prev = current[sig]
+            current[sig] = handler
+            return prev
+
+        with mock.patch('signal.signal', side_effect=fake_signal):
+            arbiter.init_signals()
+            arbiter.init_signals()
+            arbiter._restore_signals()
+
+        for s in list(arbiter.SIGNALS) + [signal.SIGCHLD]:
+            assert current[s] == f'orig_{s}'
+        assert not arbiter._prev_signals
+
+    def test_restore_signals_isolates_per_signal_errors(self):
+        """An error restoring one signal does not prevent restoring the rest."""
+        arbiter = gunicorn.arbiter.Arbiter(DummyApplication())
+        arbiter._prev_signals = {
+            signal.SIGHUP: 'prev_hup',
+            signal.SIGTERM: 'prev_term',
+        }
+        restored = []
+
+        def fake_signal(sig, handler):
+            if sig == signal.SIGHUP:
+                raise OSError('restore failed')
+            restored.append((sig, handler))
+            return signal.SIG_DFL
+
+        with mock.patch('signal.signal', side_effect=fake_signal):
+            arbiter._restore_signals()
+
+        assert restored == [(signal.SIGTERM, 'prev_term')]
+        assert not arbiter._prev_signals
+
+    def test_base_application_startup_failure_preserves_subprocess(self):
+        """Real BaseApplication bind failure restores signals and leaves subprocess working."""
+        import subprocess
+        from gunicorn.app.base import BaseApplication
+
+        class FailingApp(BaseApplication):
+            def init(self, parser, opts, args):
+                return None
+
+            def load_config(self):
+                self.cfg.set('bind', ['localhost:-1'])
+
+            def load(self):
+                return DummyApplication().wsgi()
+
+        tracked = list(gunicorn.arbiter.Arbiter.SIGNALS) + [signal.SIGCHLD]
+        saved = {s: signal.getsignal(s) for s in tracked}
+        try:
+            with pytest.raises(OverflowError):
+                FailingApp().run()
+            for s in tracked:
+                assert signal.getsignal(s) == saved[s]
+            proc = subprocess.run('exit 1', shell=True, capture_output=True, text=True, check=False)
+            assert proc.returncode == 1
+        finally:
+            for s, handler in saved.items():
+                if handler is not None:
+                    signal.signal(s, handler)
